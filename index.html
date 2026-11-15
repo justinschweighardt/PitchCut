@@ -81,6 +81,12 @@
   .statusbar { position:fixed; left:0; right:0; top:0; height:env(safe-area-inset-top); background:#010e1c; z-index:50; }
   .bannerIn { width:100%; padding:11px 12px; margin-top:8px; border-radius:10px; border:1px solid #2a3b5e; background:#0e1a30; color:var(--text); font:inherit; font-size:16px; }
   #reelPreview { width:100%; border-radius:14px; background:#000; display:block; margin-top:8px; max-height:50vh; }
+  /* loading spinner while the phone hands over a big video */
+  #waitBox { display:flex; align-items:center; gap:12px; margin-top:12px; padding:12px; background:var(--panel2); border-radius:12px; }
+  #waitBox.hidden { display:none; }
+  .spin { width:28px; height:28px; flex:0 0 28px; border-radius:50%; border:4px solid #2a3b5e; border-top-color:var(--accent); animation:spin .9s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  #waitText b { display:block; }
 </style>
 </head>
 <body>
@@ -88,7 +94,7 @@
 <header>
   <img src="logo.jpg" alt="PitchCut: only the pitches" onerror="this.style.display='none'; document.getElementById('logoText').style.display='block';">
   <div class="name" id="logoText">Pitch<b>Cut</b></div>
-  <div class="ver">v4.6.9</div>
+  <div class="ver">v4.7.0</div>
 </header>
 
 <div class="wrap">
@@ -96,6 +102,7 @@
   <div class="card">
     <h3><span class="step">1</span>Choose your video</h3>
     <input type="file" id="file" accept="video/*">
+    <div id="waitBox" class="hidden"><div class="spin"></div><div id="waitText"><b>Loading your video...</b><span class="hint" id="waitSub">Large videos and SD cards can take a few minutes. Keep this screen open.</span></div></div>
     <div id="loadMsg" class="hint"></div>
   </div>
 
@@ -274,9 +281,38 @@ function seek(v, t) {
 }
 
 // ---------- Step 1: load video ----------
+// iPhone copies the file (from Files or an SD card) before the page gets it, with no progress shown,
+// so a spinner with a running clock shows that something is happening.
+const WAIT_SUB = 'Large videos and SD cards can take a few minutes. Keep this screen open.';
+let waitTimer = null, waitStart = 0, picking = false;
+function showWait(title) {
+  $('waitBox').classList.remove('hidden');
+  $('waitText').querySelector('b').textContent = title;
+  if (waitTimer) return;
+  waitStart = Date.now();
+  waitTimer = setInterval(() => {
+    const s = Math.round((Date.now() - waitStart) / 1000);
+    $('waitSub').textContent = `Still working (${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}). ` + WAIT_SUB;
+  }, 1000);
+}
+function hideWait() {
+  $('waitBox').classList.add('hidden');
+  clearInterval(waitTimer); waitTimer = null;
+  $('waitSub').textContent = WAIT_SUB;
+}
+$('file').addEventListener('click', () => {
+  picking = true;
+  $('file').value = '';
+  hideWait();
+  // shows behind the picker, so it is already spinning when you come back to PitchCut
+  setTimeout(() => { if (picking) showWait('Getting your video...'); }, 800);
+});
+$('file').addEventListener('cancel', () => { picking = false; hideWait(); });
 $('file').onchange = async () => {
-  const f = $('file').files[0]; if (!f) return;
-  $('loadMsg').textContent = 'Loading video...';
+  picking = false;
+  const f = $('file').files[0]; if (!f) { hideWait(); return; }
+  showWait('Opening your video...');
+  $('loadMsg').textContent = '';
   try {
     if (url) URL.revokeObjectURL(url);
     url = URL.createObjectURL(f);
@@ -291,10 +327,11 @@ $('file').onchange = async () => {
     frameCanvas.getContext('2d').drawImage(cv, 0, 0);
     box = null; zoom = 1; vx = 0; vy = 0; redraw();
     v.remove();
+    hideWait();
     $('loadMsg').textContent = 'Video loaded.';
     $('step2').classList.remove('hidden');
     $('step2').scrollIntoView({ behavior: 'smooth' });
-  } catch (e) { $('loadMsg').textContent = 'Problem: ' + e.message; }
+  } catch (e) { hideWait(); $('loadMsg').textContent = 'Problem: ' + e.message; }
 };
 
 // ---------- Step 2: draw the box ----------
