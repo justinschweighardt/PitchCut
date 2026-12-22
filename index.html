@@ -87,6 +87,22 @@
   .spin { width:28px; height:28px; flex:0 0 28px; border-radius:50%; border:4px solid #2a3b5e; border-top-color:var(--accent); animation:spin .9s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
   #waitText b { display:block; }
+  /* review controls: everything used while watching sits right under the video */
+  .timeRow { display:flex; justify-content:space-between; align-items:baseline; gap:10px; margin-top:10px; }
+  #timeNow { font-size:20px; font-weight:800; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  #timeNow span { color:var(--muted); font-weight:600; }
+  #pitchNow { color:var(--muted); font-size:14px; font-weight:600; text-align:right; }
+  .pair { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+  .pair button { width:100%; min-height:48px; padding:10px 8px; }
+  #editMsg { margin:8px 0 0; }
+  @media (max-width:430px) {
+    .controls { gap:6px; }
+    button.round { width:50px; height:50px; }
+    button.round.big { width:62px; height:62px; }
+    .speeds { gap:6px; }
+    .speeds button { padding:12px 9px; }
+    .speeds .lbl { margin-right:0; }
+  }
 </style>
 </head>
 <body>
@@ -94,7 +110,7 @@
 <header>
   <img src="logo.jpg" alt="PitchCut: only the pitches" onerror="this.style.display='none'; document.getElementById('logoText').style.display='block';">
   <div class="name" id="logoText">Pitch<b>Cut</b></div>
-  <div class="ver">v4.7.0</div>
+  <div class="ver">v4.7.1</div>
 </header>
 
 <div class="wrap">
@@ -147,15 +163,13 @@
 
   <div class="card hidden" id="step3">
     <h3><span class="step">3</span>Review pitches</h3>
-    <div class="cards" id="cards"></div>
     <div id="playerWrap"><video id="player" controls playsinline muted></video><canvas id="overlay" width="1" height="1"></canvas></div>
-    <div class="speeds" id="speeds">
-      <span class="lbl">Speed</span>
-      <button data-s="1" class="on">1x</button>
-      <button data-s="0.5">0.5x</button>
-      <button data-s="0.25">0.25x</button>
-      <button data-s="0.125">0.125x</button>
+    <div class="timeRow"><div id="timeNow">0:00 <span>/ 0:00</span></div><div id="pitchNow"></div></div>
+    <div class="pair">
+      <button class="primary" onclick="addPitch()">Add pitch here</button>
+      <button class="danger" id="removeBtn" onclick="removePitch()">Remove this pitch</button>
     </div>
+    <div class="hint" id="editMsg">To add a missed pitch: pause the video on the moment of the pitch, then tap Add pitch here.</div>
     <div class="controls">
       <button class="round" onclick="gotoClip(cur-1)" title="Previous pitch">&#9198;</button>
       <button class="round" onclick="stepFrame(-1)" title="Back one frame">&#9664;&#9664;</button>
@@ -163,26 +177,26 @@
       <button class="round" onclick="stepFrame(1)" title="Forward one frame">&#9654;&#9654;</button>
       <button class="round" onclick="gotoClip(cur+1)" title="Next pitch">&#9197;</button>
     </div>
-    <div class="controls">
+    <div class="pair">
       <button onclick="skip(-1)">Back 1s</button>
       <button onclick="skip(1)">Forward 1s</button>
+      <button onclick="nudge(-0.5)">Start earlier 0.5s</button>
+      <button onclick="nudge(0.5)">Start later 0.5s</button>
     </div>
-    <div class="toggles">
+    <div class="speeds" id="speeds">
+      <span class="lbl">Speed</span>
+      <button data-s="1" class="on">1x</button>
+      <button data-s="0.5">0.5x</button>
+      <button data-s="0.25">0.25x</button>
+      <button data-s="0.125">0.125x</button>
+    </div>
+    <div class="pair toggles">
       <button id="loopBtn" onclick="toggleLoop()">Loop: off</button>
       <button id="reelBtn" onclick="toggleReel()">Play all: off</button>
     </div>
-
     <div class="editbar">
-      <div class="lbl">Fix the list</div>
-      <div class="row" style="margin-top:0">
-        <button class="primary" onclick="addPitch()">Add pitch here</button>
-        <button class="danger" onclick="removePitch()">Remove this pitch</button>
-      </div>
-      <div class="row">
-        <button onclick="nudge(-0.5)">Start earlier 0.5s</button>
-        <button onclick="nudge(0.5)">Start later 0.5s</button>
-      </div>
-      <div class="hint" id="editMsg">To add a missed pitch: pause the video on the moment of the pitch, then tap Add pitch here.</div>
+      <div class="lbl">Pitches (tap one to watch it)</div>
+      <div class="cards" id="cards"></div>
     </div>
 
     <div class="editbar">
@@ -251,6 +265,15 @@ let url = null, box = null, dragStart = null, mode = 'both', frameCanvas = null,
 let clips = [], cur = 0, loop = false, reel = false, landmarker = null;
 let reeling = false, reelBlob = null, reelUrl = null, reelExt = 'mp4';
 let tracking = false, trackingBusy = false, reelClip = null, trackStyle = 'trail';
+
+// video times as minutes:seconds, the same way the video's own bar shows them
+function fmt(t) {
+  const s = Math.max(0, Math.floor((t || 0) + 0.001));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+// same, with tenths, for messages where half a second matters
+function fmtT(t) { const n = Math.max(0, Math.round((t || 0) * 10)); return fmt(n / 10) + '.' + (n % 10); }
 
 function makeVideo(src) {
   return new Promise((resolve, reject) => {
@@ -614,7 +637,8 @@ function drawDebug(dur, motion, pose, bar, threshold, kept, considered, seen) {
   const g = c.getContext('2d'); g.fillStyle = '#0b1220'; g.fillRect(0, 0, 1000, 260);
   const X = t => 10 + (t / dur) * 980, top = 20, bot = 230;
   g.strokeStyle = '#22314f'; g.fillStyle = '#8fa3bf'; g.font = '14px sans-serif'; g.lineWidth = 1;
-  for (let s = 0; s <= dur; s += 10) { g.beginPath(); g.moveTo(X(s), top); g.lineTo(X(s), bot); g.stroke(); g.fillText(s + 's', X(s) + 2, 250); }
+  const gap = [10, 15, 30, 60, 120, 300, 600].find(x => dur / x <= 16) || 1200;   // keep the labels from overlapping on long videos
+  for (let s = 0; s <= dur; s += gap) { g.beginPath(); g.moveTo(X(s), top); g.lineTo(X(s), bot); g.stroke(); g.fillText(fmt(s), X(s) + 2, 250); }
   const line = (ts, ys, max, color) => {
     g.strokeStyle = color; g.lineWidth = 2; g.beginPath();
     ys.forEach((y, i) => { const px = X(ts[i]), py = bot - Math.min(1, y / max) * (bot - top); i ? g.lineTo(px, py) : g.moveTo(px, py); });
@@ -629,12 +653,12 @@ function drawDebug(dur, motion, pose, bar, threshold, kept, considered, seen) {
     g.strokeStyle = '#e5484d'; g.setLineDash([6, 5]); g.beginPath(); g.moveTo(10, by); g.lineTo(990, by); g.stroke(); g.setLineDash([]);
     txt += 'AI could see the pitcher in ' + Math.round(seen * 100) + '% of frames.\n';
     const pk = topPeaks(pose.t, pose.s, 8, 2);
-    txt += 'AI arm-speed peaks (cutoff ' + bar.toFixed(1) + '): ' + pk.map(i => pose.t[i].toFixed(1) + 's = ' + pose.s[i].toFixed(1)).join(', ') + '\n';
+    txt += 'AI arm-speed peaks (cutoff ' + bar.toFixed(1) + '): ' + pk.map(i => fmtT(pose.t[i]) + ' = ' + pose.s[i].toFixed(1)).join(', ') + '\n';
   }
   g.strokeStyle = '#3ddc84'; g.lineWidth = 3; g.fillStyle = '#3ddc84'; g.font = 'bold 16px sans-serif';
   kept.forEach((k, n) => { g.beginPath(); g.moveTo(X(k.time), top); g.lineTo(X(k.time), bot); g.stroke(); g.fillText(String(n + 1), X(k.time) + 4, top + 14); });
-  txt += 'Moments considered (time, strength, seen by): ' + considered.map(m => m.time.toFixed(1) + 's, ' + m.score.toFixed(1) + ', ' + m.srcs.join('+')).join('  |  ') + '\n';
-  txt += 'Kept pitch moments: ' + kept.map(k => k.time.toFixed(1) + 's').join(', ');
+  txt += 'Moments considered (time, strength, seen by): ' + considered.map(m => fmtT(m.time) + ', ' + m.score.toFixed(1) + ', ' + m.srcs.join('+')).join('  |  ') + '\n';
+  txt += 'Kept pitch moments: ' + kept.map(k => fmtT(k.time)).join(', ');
   $('peaks').textContent = txt;
 }
 
@@ -694,7 +718,7 @@ function showClips(loadFirst) {
     const b = document.createElement('button'); b.className = 'pcard';
     const tags = c.srcs.map(s => s === 'you' ? '<span class="tag you">Added by you</span>' : `<span class="tag ${s === 'pose' ? 'ai' : ''}">${s === 'pose' ? 'AI pose' : 'Motion'}</span>`).join(' ');
     const ballTag = tracking && c.trackDone ? (c.track ? ' <span class="tag ball">Ball tracked</span>' : ' <span class="tag">Ball not found</span>') : '';
-    b.innerHTML = `<div class="n">Pitch ${i + 1}</div><div class="t">${c.start.toFixed(1)}s to ${c.end.toFixed(1)}s</div>${tags}${ballTag}`;
+    b.innerHTML = `<div class="n">Pitch ${i + 1}</div><div class="t">${fmt(c.start)} to ${fmt(c.end)}</div>${tags}${ballTag}`;
     b.onclick = () => gotoClip(i); box3.appendChild(b);
   });
   if (loadFirst) {
@@ -705,7 +729,12 @@ function showClips(loadFirst) {
 }
 function highlight() {
   document.querySelectorAll('.pcard').forEach((el, i) => el.classList.toggle('on', i === cur));
-  const el = document.querySelectorAll('.pcard')[cur]; if (el) el.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+  const el = document.querySelectorAll('.pcard')[cur]; // slide the card row sideways only, so the page stays on the video and its buttons
+  if (el) { const row = $('cards'), a = el.getBoundingClientRect(), b = row.getBoundingClientRect(); row.scrollTo({ left: row.scrollLeft + a.left - b.left - (b.width - a.width) / 2, behavior: 'smooth' }); }
+  const c = clips[cur];
+  $('pitchNow').textContent = c ? `Pitch ${cur + 1} of ${clips.length} (${fmt(c.start)} to ${fmt(c.end)})` : 'No pitches in the list';
+  $('removeBtn').textContent = c ? `Remove pitch ${cur + 1}` : 'Remove this pitch';
+  $('removeBtn').disabled = !c;
 }
 function gotoClip(i) {
   if (!clips.length) return;
@@ -739,7 +768,7 @@ window.addPitch = () => {
   const c = makeClip(t, ['you']);
   clips.push(c);
   refreshClips(c.moment);
-  $('editMsg').textContent = `Added a pitch at ${t.toFixed(1)}s. Clip runs ${c.start.toFixed(1)}s to ${c.end.toFixed(1)}s.`;
+  $('editMsg').textContent = `Added a pitch at ${fmtT(t)}. Clip runs ${fmtT(c.start)} to ${fmtT(c.end)}.`;
   if (tracking) trackAll();
 };
 window.removePitch = () => {
@@ -747,7 +776,7 @@ window.removePitch = () => {
   const gone = clips.splice(cur, 1)[0];
   cur = Math.max(0, Math.min(cur, clips.length - 1));
   refreshClips(null);
-  $('editMsg').textContent = `Removed the pitch at ${gone.moment.toFixed(1)}s.`;
+  $('editMsg').textContent = `Removed the pitch at ${fmtT(gone.moment)}.`;
 };
 window.nudge = d => {
   if (!clips.length) return;
@@ -759,7 +788,7 @@ window.nudge = d => {
   refreshClips(c.moment);
   if (tracking) trackAll();
   player.currentTime = c.start;
-  $('editMsg').textContent = `Clip now runs ${c.start.toFixed(1)}s to ${c.end.toFixed(1)}s.`;
+  $('editMsg').textContent = `Clip now runs ${fmtT(c.start)} to ${fmtT(c.end)}.`;
 };
 window.togglePlay = () => player.paused ? player.play() : player.pause();
 window.skip = s => { player.currentTime = Math.max(0, player.currentTime + s); };
@@ -977,7 +1006,10 @@ function drawTrack(g, ox, oy, w, h, clip, time) {
 }
 // keep the overlay on top of the review video
 const overlay = $('overlay'), octx = overlay.getContext('2d');
+let timeShown = '';
 function overlayLoop() {
+  const now = fmt(player.currentTime) + ' <span>/ ' + fmt(player.duration || videoDur) + '</span>';
+  if (now !== timeShown) { timeShown = now; $('timeNow').innerHTML = now; }
   const W = player.clientWidth, H = player.clientHeight;
   if (overlay.width !== W || overlay.height !== H) { overlay.width = W; overlay.height = H; overlay.style.width = W + 'px'; overlay.style.height = H + 'px'; }
   octx.clearRect(0, 0, W, H);
