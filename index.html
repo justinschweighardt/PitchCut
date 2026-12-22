@@ -94,6 +94,8 @@
   #pitchNow { color:var(--muted); font-size:14px; font-weight:600; text-align:right; }
   .pair { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
   .pair button { width:100%; min-height:48px; padding:10px 8px; }
+  .pcard.maybe { border-style:dashed; border-color:#36507f; }
+  .pcard.maybe.on { border-color:var(--accent); }
   #editMsg { margin:8px 0 0; }
   @media (max-width:430px) {
     .controls { gap:6px; }
@@ -110,7 +112,7 @@
 <header>
   <img src="logo.jpg" alt="PitchCut: only the pitches" onerror="this.style.display='none'; document.getElementById('logoText').style.display='block';">
   <div class="name" id="logoText">Pitch<b>Cut</b></div>
-  <div class="ver">v4.7.1</div>
+  <div class="ver">v4.7.2</div>
 </header>
 
 <div class="wrap">
@@ -166,7 +168,7 @@
     <div id="playerWrap"><video id="player" controls playsinline muted></video><canvas id="overlay" width="1" height="1"></canvas></div>
     <div class="timeRow"><div id="timeNow">0:00 <span>/ 0:00</span></div><div id="pitchNow"></div></div>
     <div class="pair">
-      <button class="primary" onclick="addPitch()">Add pitch here</button>
+      <button class="primary" id="addBtn" onclick="addPitch()">Add pitch here</button>
       <button class="danger" id="removeBtn" onclick="removePitch()">Remove this pitch</button>
     </div>
     <div class="hint" id="editMsg">To add a missed pitch: pause the video on the moment of the pitch, then tap Add pitch here.</div>
@@ -197,6 +199,11 @@
     <div class="editbar">
       <div class="lbl">Pitches (tap one to watch it)</div>
       <div class="cards" id="cards"></div>
+      <div id="maybeBox" class="hidden">
+        <div class="lbl" style="margin-top:10px" id="maybeLbl"></div>
+        <div class="hint">Moments the detectors noticed but weren't sure about. Tap one, then use the two buttons under the video.</div>
+        <div class="cards" id="maybeCards"></div>
+      </div>
     </div>
 
     <div class="editbar">
@@ -241,6 +248,12 @@
     <canvas id="dbgGraph"></canvas>
     <div class="legend"><b class="b">Blue</b> motion in the box. <b class="a">Amber</b> AI throwing-arm speed. <b class="r">Red line</b> AI cutoff. <b class="g">Green lines</b> pitches kept, numbered.</div>
     <div id="peaks"></div>
+    <div class="editbar">
+      <div class="lbl">Detection report</div>
+      <div class="hint">Fix the pitch list first, then save this. It compares what the detectors saw with your corrected list, so detection can be tuned. It holds numbers only, no video or pictures.</div>
+      <div class="row" style="margin-top:0"><button onclick="saveReport()">Save detection report</button></div>
+      <div class="hint" id="reportMsg"></div>
+    </div>
   </div>
 </div>
 
@@ -262,6 +275,7 @@ const $ = id => document.getElementById(id);
 const cv = $('cv'), ctx = cv.getContext('2d');
 const player = $('player');
 let url = null, box = null, dragStart = null, mode = 'both', frameCanvas = null, videoDur = 0;
+let maybes = [], preview = null, target = null, scan = null;   // unsure moments, the one being checked, the clip to stop at the end of, last scan
 let clips = [], cur = 0, loop = false, reel = false, landmarker = null;
 let reeling = false, reelBlob = null, reelUrl = null, reelExt = 'mp4';
 let tracking = false, trackingBusy = false, reelClip = null, trackStyle = 'trail';
@@ -534,6 +548,7 @@ function p90(arr) {
   const a = arr.filter(x => x > 0).sort((x, y) => x - y);
   return a.length ? a[Math.floor(a.length * 0.9)] : 0;
 }
+const REPORT_POINTS = [0, 11, 12, 15, 16, 23, 24, 25, 26, 27, 28];   // nose, shoulders, wrists, hips, knees, ankles (saved in the report, not used to detect)
 async function poseScan(v, dur, setMsg) {
   const lm = await getLandmarker(setMsg);
   const [bx, by, bw, bh] = box.map(Math.round);
@@ -545,15 +560,16 @@ async function poseScan(v, dur, setMsg) {
   const crop = document.createElement('canvas'); crop.width = Math.round(cw * scale); crop.height = Math.round(ch * scale);
   const cctx = crop.getContext('2d', { willReadFrequently: true });
 
-  const rec = [];
+  const rec = [], body = [];
   for (let x = 0; x < dur; x += POSE_STEP) {
     await seek(v, x);
     cctx.drawImage(v, x0, y0, cw, ch, 0, 0, crop.width, crop.height);
-    let r = { t: x, ok: false };
+    let r = { t: x, ok: false }, pts = 0;
     try {
       const res = lm.detect(crop);
       const p = res.landmarks && res.landmarks[0];
       if (p) {
+        pts = REPORT_POINTS.map(i => [Math.round(p[i].x * 1000), Math.round(p[i].y * 1000)]).flat();
         const vis = [p[15].visibility == null ? 1 : p[15].visibility, p[16].visibility == null ? 1 : p[16].visibility];
         let body = Math.max(p[27].y, p[28].y) - p[0].y;
         if (!(body > 0.3)) body = ((p[23].y + p[24].y) / 2 - p[0].y) * 1.8;
@@ -561,7 +577,7 @@ async function poseScan(v, dur, setMsg) {
           wr: [{ x: p[15].x * crop.width, y: p[15].y * crop.height }, { x: p[16].x * crop.width, y: p[16].y * crop.height }] };
       }
     } catch (e) {}
-    rec.push(r);
+    rec.push(r); body.push(pts);
     setProgress(x / dur, 'Detector 2: AI pose');
   }
   const sp = [[], []];
@@ -578,7 +594,7 @@ async function poseScan(v, dur, setMsg) {
   }
   const arm = p90(sp[0]) >= p90(sp[1]) ? 0 : 1;
   const seen = rec.filter(r => r.ok).length / Math.max(1, rec.length);
-  return { t: rec.map(r => r.t), s: sp[arm], seen };
+  return { t: rec.map(r => r.t), s: sp[arm], seen, arm, body, crop: [x0, y0, cw, ch] };
 }
 function poseEvents(series, bar) {
   const { t, s } = series; const out = []; let i = 0;
@@ -702,8 +718,12 @@ async function findPitches() {
   if (pose) cands.push(...poseEvents(pose, bar));
   const { kept, considered } = combine(cands, strict, !!(motion && pose));
   clips = kept.map(k => makeClip(k.time, k.srcs));
+  maybes = considered.filter(m => kept.indexOf(m) < 0).map(m => makeClip(m.time, m.srcs));
+  preview = null; target = null;
+  scan = { sens, strict, mode, threshold, bar, dur, box: box.map(Math.round), size: [cv.width, cv.height], motion, pose, cands,
+    kept: kept.map(k => k.time), considered: considered.map(m => ({ t: m.time, score: m.score, by: m.srcs.join('+') })) };
   drawDebug(dur, motion, pose, bar, threshold, kept, considered, pose ? pose.seen : 0);
-  $('msg').textContent = `Done. Found ${clips.length} pitches. Use the buttons under the video to add, remove or nudge clips.` + note;
+  $('msg').textContent = `Done. Found ${clips.length} pitches${maybes.length ? ` and ${maybes.length} maybes to check` : ''}. Use the buttons under the video to add, remove or nudge clips.` + note;
   $('prog').classList.add('hidden');
   showClips(true);
   if (tracking) trackAll();
@@ -721,6 +741,7 @@ function showClips(loadFirst) {
     b.innerHTML = `<div class="n">Pitch ${i + 1}</div><div class="t">${fmt(c.start)} to ${fmt(c.end)}</div>${tags}${ballTag}`;
     b.onclick = () => gotoClip(i); box3.appendChild(b);
   });
+  showMaybes();
   if (loadFirst) {
     player.src = url;
     player.onloadeddata = () => gotoClip(0);
@@ -731,25 +752,75 @@ function highlight() {
   document.querySelectorAll('.pcard').forEach((el, i) => el.classList.toggle('on', i === cur));
   const el = document.querySelectorAll('.pcard')[cur]; // slide the card row sideways only, so the page stays on the video and its buttons
   if (el) { const row = $('cards'), a = el.getBoundingClientRect(), b = row.getBoundingClientRect(); row.scrollTo({ left: row.scrollLeft + a.left - b.left - (b.width - a.width) / 2, behavior: 'smooth' }); }
-  const c = clips[cur];
-  $('pitchNow').textContent = c ? `Pitch ${cur + 1} of ${clips.length} (${fmt(c.start)} to ${fmt(c.end)})` : 'No pitches in the list';
-  $('removeBtn').textContent = c ? `Remove pitch ${cur + 1}` : 'Remove this pitch';
+  showLabels();
+}
+// the two buttons under the video say what they will do: edit the list, or answer a maybe
+function showLabels() {
+  const c = preview || clips[cur];
+  $('pitchNow').textContent = !c ? 'No pitches in the list'
+    : (preview ? `Maybe ${maybes.indexOf(preview) + 1} of ${maybes.length}` : `Pitch ${cur + 1} of ${clips.length}`) + ` (${fmt(c.start)} to ${fmt(c.end)})`;
+  $('addBtn').textContent = preview ? 'Yes, add it' : 'Add pitch here';
+  $('removeBtn').textContent = preview ? 'Not a pitch' : c ? `Remove pitch ${cur + 1}` : 'Remove this pitch';
   $('removeBtn').disabled = !c;
+  document.querySelectorAll('#maybeCards .pcard').forEach((el, i) => el.classList.toggle('on', maybes[i] === preview));
+}
+function showMaybes() {
+  // a maybe already covered by a clip in the list no longer needs an answer
+  maybes = maybes.filter(m => m === preview || !clips.some(c => m.moment >= c.start && m.moment <= c.end));
+  $('maybeBox').classList.toggle('hidden', !maybes.length);
+  $('maybeLbl').textContent = `Maybes to check (${maybes.length})`;
+  const row = $('maybeCards'); row.innerHTML = '';
+  maybes.forEach((m, i) => {
+    const b = document.createElement('button'); b.className = 'pcard maybe';
+    b.innerHTML = `<div class="n">Maybe ${i + 1}</div><div class="t">${fmt(m.start)} to ${fmt(m.end)}</div>`;
+    b.onclick = () => { checkMaybe(m); $('playerWrap').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+    row.appendChild(b);
+  });
+}
+function checkMaybe(m) {
+  preview = target = m;
+  player.currentTime = m.start; player.play();
+  $('editMsg').textContent = 'Is this a pitch? Your answer moves you to the next maybe.';
+  showLabels();
+}
+function answerMaybe(yes) {
+  const m = preview, i = maybes.indexOf(m);
+  maybes.splice(i, 1); preview = null; target = null;
+  if (yes) { m.srcs = [...m.srcs, 'you']; clips.push(m); }
+  refreshClips(yes ? m.moment : null);
+  if (yes && tracking) trackAll();
+  if (maybes.length) checkMaybe(maybes[Math.min(i, maybes.length - 1)]);
+  else { player.pause(); $('editMsg').textContent = 'All maybes checked.'; }
 }
 function gotoClip(i) {
   if (!clips.length) return;
+  preview = null;
   cur = (i + clips.length) % clips.length;
+  target = clips[cur];
   player.currentTime = clips[cur].start;
   player.play(); highlight();
 }
+// A clip you picked stops at its end. Drag away from it, or press play again after it stops,
+// and the video just keeps playing, with the selection following along.
+player.addEventListener('seeking', () => {
+  const t = player.currentTime;
+  if (target && (t < target.start - 0.1 || t > target.end + 0.1)) target = null;
+});
 player.addEventListener('timeupdate', () => {
-  if (!clips.length) return;
-  const c = clips[cur];
-  if (c && player.currentTime >= c.end) {
-    if (loop) player.currentTime = c.start;
-    else if (reel) gotoClip(cur + 1);
-    else player.pause();
+  const t = player.currentTime;
+  if (target) {
+    if (t < target.end) return;
+    if (loop) player.currentTime = target.start;
+    else if (reel && !preview) gotoClip(cur + 1);
+    else { target = null; player.pause(); }
+    return;
   }
+  if (preview) {
+    if (t >= preview.start - 0.3 && t <= preview.end + 0.6) return;
+    preview = null; showLabels();
+  }
+  const i = clips.findIndex(c => t >= c.start && t <= c.end);
+  if (i >= 0 && i !== cur) { cur = i; highlight(); }
 });
 player.addEventListener('play', () => $('playBtn').innerHTML = '&#10074;&#10074;');
 player.addEventListener('pause', () => $('playBtn').innerHTML = '&#9654;');
@@ -759,6 +830,7 @@ document.querySelectorAll('#speeds button').forEach(b => b.onclick = () => {
 });
 
 window.addPitch = () => {
+  if (preview) { answerMaybe(true); return; }
   const t = player.currentTime;
   if (clips.some(c => t >= c.start && t <= c.end)) {
     $('editMsg').textContent = 'That moment is already inside a clip. Pause on a moment outside the existing clips.';
@@ -772,6 +844,7 @@ window.addPitch = () => {
   if (tracking) trackAll();
 };
 window.removePitch = () => {
+  if (preview) { answerMaybe(false); return; }
   if (!clips.length) return;
   const gone = clips.splice(cur, 1)[0];
   cur = Math.max(0, Math.min(cur, clips.length - 1));
@@ -779,14 +852,15 @@ window.removePitch = () => {
   $('editMsg').textContent = `Removed the pitch at ${fmtT(gone.moment)}.`;
 };
 window.nudge = d => {
-  if (!clips.length) return;
-  const c = clips[cur];
+  const c = preview || clips[cur];
+  if (!c) return;
   const len = c.end - c.start;
   c.start = Math.max(0, Math.min(videoDur - len, c.start + d));
   c.end = c.start + len; c.moment = c.start + PRE;
   c.trackDone = false; c.track = null;
-  refreshClips(c.moment);
-  if (tracking) trackAll();
+  target = c;
+  refreshClips(preview ? null : c.moment);
+  if (tracking && !preview) trackAll();
   player.currentTime = c.start;
   $('editMsg').textContent = `Clip now runs ${fmtT(c.start)} to ${fmtT(c.end)}.`;
 };
@@ -1118,6 +1192,27 @@ document.querySelectorAll('#styleSeg button').forEach(b => b.onclick = () => {
   trackStyle = b.dataset.st;
   document.querySelectorAll('#styleSeg button').forEach(x => x.classList.toggle('on', x === b));
 });
+
+// ---------- Detection report: what the detectors saw, next to your corrected list ----------
+window.saveReport = async () => {
+  if (!scan) { $('reportMsg').textContent = 'Find pitches first.'; return; }
+  const x = n => Math.round(n * 100) / 100, { motion, pose, cands, considered, ...rest } = scan;
+  const report = { app: 'PitchCut', version: document.querySelector('.ver').textContent, ...rest, kept: scan.kept.map(x),
+    final: clips.map(c => ({ t: x(c.moment), by: c.srcs.join('+') })), maybesLeft: maybes.map(m => x(m.moment)),
+    considered: considered.map(m => ({ t: x(m.t), score: x(m.score), by: m.by })),
+    candidates: cands.map(c => [x(c.time), x(c.score), c.src]),
+    motionStep: MOTION_STEP, motionX1000: motion && motion.l.map(v => Math.round(v * 1000)),
+    poseStep: POSE_STEP, armX10: pose && pose.s.map(v => Math.round(v * 10)), arm: pose && pose.arm,
+    poseCrop: pose && pose.crop, bodyPoints: REPORT_POINTS, body: pose && pose.body };
+  const file = new File([JSON.stringify(report)], 'PitchCut-report.txt', { type: 'text/plain' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); $('reportMsg').textContent = 'Report shared.'; return; }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  const u = URL.createObjectURL(file), a = document.createElement('a');
+  a.href = u; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 60000);
+  $('reportMsg').textContent = 'Report saved to your downloads.';
+};
 
 // ---------- Name banner: up to three lines of text in the lower corner ----------
 const BANNER_IDS = ['banner1', 'banner2', 'banner3'];
